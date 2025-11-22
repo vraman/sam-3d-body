@@ -3,10 +3,11 @@
 SAM 3D Body - Web Application
 Real-time 3D human mesh visualization via WebSocket
 Uses ViTDet for detection + SAM 3D Body for mesh
+Shows live video feed with 3D mesh overlay
 """
 
 import asyncio
-import os
+import base64
 import threading
 import time
 from collections import deque
@@ -36,6 +37,7 @@ estimator: Optional[SAM3DBodyEstimator] = None
 human_detector = None
 faces: Optional[list] = None
 rtsp_url: str = ""
+shared_grabber: Optional["FrameGrabber"] = None
 
 
 class FrameGrabber:
@@ -73,6 +75,12 @@ class FrameGrabber:
         cap.release()
 
     def get_latest_frame(self):
+        """Get latest frame without clearing it (for video stream)"""
+        with self.lock:
+            return self.frame.copy() if self.frame is not None else None
+
+    def get_and_clear_frame(self):
+        """Get latest frame and clear buffer (for mesh processing)"""
         with self.lock:
             frame = self.frame
             self.frame = None
@@ -112,9 +120,6 @@ def init_model(checkpoint_path: str, mhr_path: str):
 
 async def process_stream(websocket: WebSocket):
     """Process RTSP with ViTDet + SAM 3D Body mesh"""
-    grabber = FrameGrabber(rtsp_url)
-    grabber.start()
-
     fps_buffer = deque(maxlen=10)
     faces_sent = False
     last_meshes = []
@@ -125,19 +130,18 @@ async def process_stream(websocket: WebSocket):
         while True:
             loop_start = time.time()
 
-            frame = grabber.get_latest_frame()
+            frame = shared_grabber.get_and_clear_frame()
             if frame is None:
                 await asyncio.sleep(0.01)
                 continue
 
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            frame_bgr = frame
 
             try:
                 # Run ViTDet detection
                 detect_start = time.time()
                 boxes = human_detector.run_human_detection(
-                    frame_bgr, bbox_thr=0.5, nms_thr=0.3
+                    frame, bbox_thr=0.5, nms_thr=0.3
                 )
                 detect_time = time.time() - detect_start
                 print(f"ViTDet: {len(boxes)} humans, {detect_time*1000:.0f}ms")
@@ -168,6 +172,19 @@ async def process_stream(websocket: WebSocket):
                 fps = 1.0 / loop_time if loop_time > 0 else 0
                 fps_buffer.append(fps)
 
+                # Encode frame with bounding boxes as base64 JPEG
+                frame_with_boxes = frame.copy()
+                for box in boxes:
+                    x1, y1, x2, y2 = map(int, box[:4])
+                    cv2.rectangle(frame_with_boxes, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                # Resize for bandwidth
+                h, w = frame_with_boxes.shape[:2]
+                scale = min(640 / w, 480 / h)
+                if scale < 1:
+                    frame_with_boxes = cv2.resize(frame_with_boxes, (int(w * scale), int(h * scale)))
+                _, jpeg = cv2.imencode('.jpg', frame_with_boxes, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                video_frame_b64 = base64.b64encode(jpeg.tobytes()).decode('utf-8')
+
                 message = {
                     "type": "frame",
                     "meshes": meshes,
@@ -176,6 +193,7 @@ async def process_stream(websocket: WebSocket):
                     "detect_ms": round(detect_time * 1000),
                     "mesh_ms": round(mesh_time * 1000),
                     "num_humans": len(boxes),
+                    "video_frame": video_frame_b64,
                 }
                 faces_sent = True
 
@@ -191,8 +209,8 @@ async def process_stream(websocket: WebSocket):
 
             await asyncio.sleep(0.001)
 
-    finally:
-        grabber.stop()
+    except Exception:
+        pass
 
 
 @app.get("/")
@@ -219,9 +237,13 @@ HTML_TEMPLATE = """
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: system-ui; background: #1a1a2e; color: #eee; overflow: hidden; }
-        #container { width: 100vw; height: 100vh; }
+        #main { display: flex; width: 100vw; height: 100vh; }
+        #video-panel { width: 40%; height: 100%; background: #000; display: flex; align-items: center; justify-content: center; }
+        #video-feed { max-width: 100%; max-height: 100%; }
+        #mesh-panel { width: 60%; height: 100%; position: relative; }
+        #container { width: 100%; height: 100%; }
         #stats {
-            position: fixed; top: 10px; left: 10px;
+            position: absolute; top: 10px; left: 10px;
             background: rgba(0,0,0,0.85); padding: 15px 20px;
             border-radius: 8px; font-size: 13px; min-width: 180px;
         }
@@ -235,7 +257,7 @@ HTML_TEMPLATE = """
         .connected { background: #22c55e; color: #000; }
         .disconnected { background: #ef4444; color: #fff; }
         #controls {
-            position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+            position: fixed; bottom: 20px; right: 30%; transform: translateX(50%);
             display: flex; gap: 10px;
         }
         button {
@@ -243,15 +265,28 @@ HTML_TEMPLATE = """
             cursor: pointer; font-size: 14px; background: #3b82f6; color: #fff;
         }
         button:hover { background: #2563eb; }
+        #video-label {
+            position: absolute; bottom: 10px; left: 10px;
+            background: rgba(0,0,0,0.7); padding: 5px 10px; border-radius: 4px;
+            font-size: 12px; color: #4ade80;
+        }
     </style>
 </head>
 <body>
-    <div id="container"></div>
-    <div id="stats">
-        <div><span class="label">FPS:</span> <span class="value" id="fps">0</span></div>
-        <div><span class="label">Detect:</span> <span class="value" id="detect">0</span><span class="label"> ms</span></div>
-        <div><span class="label">Mesh:</span> <span class="value" id="mesh">0</span><span class="label"> ms</span></div>
-        <div><span class="label">Humans:</span> <span class="value" id="humans">0</span></div>
+    <div id="main">
+        <div id="video-panel">
+            <img id="video-feed" alt="Live Feed">
+            <div id="video-label">Live Feed + BBox</div>
+        </div>
+        <div id="mesh-panel">
+            <div id="container"></div>
+            <div id="stats">
+                <div><span class="label">FPS:</span> <span class="value" id="fps">0</span></div>
+                <div><span class="label">Detect:</span> <span class="value" id="detect">0</span><span class="label"> ms</span></div>
+                <div><span class="label">Mesh:</span> <span class="value" id="mesh">0</span><span class="label"> ms</span></div>
+                <div><span class="label">Humans:</span> <span class="value" id="humans">0</span></div>
+            </div>
+        </div>
     </div>
     <div id="status" class="disconnected">Disconnected</div>
     <div id="controls">
@@ -266,13 +301,15 @@ HTML_TEMPLATE = """
         let scene, camera, renderer, controls, meshes = [], faces = null, wireframe = false;
 
         function init() {
+            const container = document.getElementById('container');
+            const w = container.clientWidth, h = container.clientHeight;
             scene = new THREE.Scene();
             scene.background = new THREE.Color(0x1a1a2e);
-            camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 1000);
+            camera = new THREE.PerspectiveCamera(60, w/h, 0.1, 1000);
             camera.position.set(0, 0, 3);
             renderer = new THREE.WebGLRenderer({antialias: true});
-            renderer.setSize(innerWidth, innerHeight);
-            document.getElementById('container').appendChild(renderer.domElement);
+            renderer.setSize(w, h);
+            container.appendChild(renderer.domElement);
             controls = new THREE.OrbitControls(camera, renderer.domElement);
             controls.enableDamping = true;
             scene.add(new THREE.AmbientLight(0xffffff, 0.6));
@@ -283,9 +320,10 @@ HTML_TEMPLATE = """
             grid.rotation.x = Math.PI / 2;
             scene.add(grid);
             addEventListener('resize', () => {
-                camera.aspect = innerWidth/innerHeight;
+                const w = container.clientWidth, h = container.clientHeight;
+                camera.aspect = w/h;
                 camera.updateProjectionMatrix();
-                renderer.setSize(innerWidth, innerHeight);
+                renderer.setSize(w, h);
             });
             connectWS();
             animate();
@@ -310,6 +348,9 @@ HTML_TEMPLATE = """
                     document.getElementById('detect').textContent = d.detect_ms || 0;
                     document.getElementById('mesh').textContent = d.mesh_ms || 0;
                     document.getElementById('humans').textContent = d.num_humans || 0;
+                    if (d.video_frame) {
+                        document.getElementById('video-feed').src = 'data:image/jpeg;base64,' + d.video_frame;
+                    }
                     if (d.meshes?.length > 0) updateMeshes(d.meshes);
                 }
             };
@@ -357,6 +398,11 @@ def main():
     global rtsp_url
     rtsp_url = args.rtsp_url
     init_model(args.checkpoint_path, args.mhr_path)
+
+    # Start frame grabber early so video stream works immediately
+    global shared_grabber
+    shared_grabber = FrameGrabber(rtsp_url)
+    shared_grabber.start()
 
     print(f"\n{'='*50}")
     print(f"ViTDet + SAM 3D Body")
