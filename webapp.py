@@ -149,7 +149,7 @@ async def process_stream(websocket: WebSocket):
                 # Run YOLOv8 detection
                 detect_start = time.time()
                 boxes = human_detector.run_human_detection(
-                    frame, bbox_thr=0.5, nms_thr=0.3
+                    frame, bbox_thr=0.5, nms_thr=0.3, default_to_full_image=False
                 )
                 detect_time = time.time() - detect_start
                 print(f"Detect: {len(boxes)} humans, {detect_time*1000:.0f}ms")
