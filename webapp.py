@@ -171,6 +171,7 @@ async def process_stream(websocket: WebSocket):
                         meshes.append({
                             "vertices": out["pred_vertices"].tolist(),
                             "camera_t": out["pred_cam_t"].tolist(),
+                            "keypoints_3d": out["pred_keypoints_3d"].tolist(),
                         })
                     last_meshes = meshes
                 else:
@@ -300,13 +301,30 @@ HTML_TEMPLATE = """
     <div id="controls">
         <button onclick="resetCamera()">Reset View</button>
         <button onclick="toggleWireframe()">Wireframe</button>
+        <button onclick="toggleSkeleton()">Skeleton</button>
         <button onclick="toggleAutoRotate()">Auto Rotate</button>
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
     <script>
-        let scene, camera, renderer, controls, meshes = [], faces = null, wireframe = false;
+        let scene, camera, renderer, controls, meshes = [], skeletons = [], faces = null, wireframe = false, showSkeleton = true;
+        // Bone connections for MHR70 skeleton (from skeleton_info)
+        const BONES = [
+            // Body
+            [13,11],[11,9],   // left leg: ankle->knee->hip
+            [14,12],[12,10],  // right leg: ankle->knee->hip
+            [9,10],           // hips
+            [5,9],[6,10],     // torso sides
+            [5,6],            // shoulders
+            [5,7],[7,62],     // left arm: shoulder->elbow->wrist (62=left_wrist in MHR70)
+            [6,8],[8,41],     // right arm: shoulder->elbow->wrist (41=right_wrist in MHR70)
+            // Head
+            [1,2],[0,1],[0,2],[1,3],[2,4],[3,5],[4,6],
+            // Feet
+            [13,15],[13,16],[13,17],  // left foot
+            [14,18],[14,19],[14,20],  // right foot
+        ];
 
         function init() {
             const container = document.getElementById('container');
@@ -365,25 +383,53 @@ HTML_TEMPLATE = """
         }
 
         function updateMeshes(newMeshes) {
+            // Clear old meshes
             meshes.forEach(m => { scene.remove(m); m.geometry.dispose(); m.material.dispose(); });
             meshes = [];
+            // Clear old skeletons
+            skeletons.forEach(s => { scene.remove(s); s.geometry.dispose(); s.material.dispose(); });
+            skeletons = [];
             if (!faces) return;
             newMeshes.forEach(md => {
+                const cam_t = md.camera_t || [0, 0, 0];
+                // Create mesh
                 const geo = new THREE.BufferGeometry();
                 geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(md.vertices.flat()), 3));
                 geo.setIndex(new THREE.BufferAttribute(new Uint32Array(faces.flat()), 1));
                 geo.computeVertexNormals();
                 const mat = new THREE.MeshPhongMaterial({color: 0x4a90d9, side: THREE.DoubleSide, wireframe});
                 const mesh = new THREE.Mesh(geo, mat);
-                if (md.camera_t) mesh.position.set(md.camera_t[0], -md.camera_t[1], -md.camera_t[2]);
                 mesh.rotation.x = Math.PI;
+                mesh.position.set(cam_t[0], -cam_t[1], -cam_t[2]);
                 scene.add(mesh);
                 meshes.push(mesh);
+                // Create skeleton if keypoints available
+                if (md.keypoints_3d && showSkeleton) {
+                    const kps = md.keypoints_3d;
+                    const points = [];
+                    BONES.forEach(([i, j]) => {
+                        if (i < kps.length && j < kps.length) {
+                            points.push(new THREE.Vector3(kps[i][0], kps[i][1], kps[i][2]));
+                            points.push(new THREE.Vector3(kps[j][0], kps[j][1], kps[j][2]));
+                        }
+                    });
+                    if (points.length > 0) {
+                        const skelGeo = new THREE.BufferGeometry().setFromPoints(points);
+                        const skelMat = new THREE.LineBasicMaterial({color: 0xff4444, linewidth: 3, depthTest: false});
+                        const skeleton = new THREE.LineSegments(skelGeo, skelMat);
+                        skeleton.rotation.x = Math.PI;
+                        skeleton.position.set(cam_t[0], -cam_t[1], -cam_t[2]);
+                        skeleton.renderOrder = 1;
+                        scene.add(skeleton);
+                        skeletons.push(skeleton);
+                    }
+                }
             });
         }
 
         function resetCamera() { camera.position.set(0,0,3); controls.reset(); }
         function toggleWireframe() { wireframe = !wireframe; meshes.forEach(m => m.material.wireframe = wireframe); }
+        function toggleSkeleton() { showSkeleton = !showSkeleton; skeletons.forEach(s => s.visible = showSkeleton); }
         function toggleAutoRotate() { controls.autoRotate = !controls.autoRotate; }
         function animate() { requestAnimationFrame(animate); controls.update(); renderer.render(scene, camera); }
         init();
