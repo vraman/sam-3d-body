@@ -10,14 +10,18 @@ import torch
 class HumanDetector:
     def __init__(self, name="vitdet", device="cuda", **kwargs):
         self.device = device
+        self.name = name
 
         if name == "vitdet":
             print("########### Using human detector: ViTDet...")
             self.detector = load_detectron2_vitdet(**kwargs)
             self.detector_func = run_detectron2_vitdet
-
             self.detector = self.detector.to(self.device)
             self.detector.eval()
+        elif name == "yolov8":
+            print("########### Using human detector: YOLOv8...")
+            self.detector = load_yolov8(device=device, **kwargs)
+            self.detector_func = run_yolov8
         else:
             raise NotImplementedError
 
@@ -93,5 +97,46 @@ def run_detectron2_vitdet(
     sorted_indices = np.lexsort(
         (boxes[:, 3], boxes[:, 2], boxes[:, 1], boxes[:, 0])
     )  # shape: [len(boxes),]
+    boxes = boxes[sorted_indices]
+    return boxes
+
+
+def load_yolov8(device="cuda", model_size="n", **kwargs):
+    """
+    Load YOLOv8 detector for fast human detection.
+    model_size: 'n' (nano), 's' (small), 'm' (medium), 'l' (large), 'x' (xlarge)
+    """
+    from ultralytics import YOLO
+
+    model = YOLO(f"yolov8{model_size}.pt")
+    model.to(device)
+    return model
+
+
+def run_yolov8(
+    detector,
+    img,
+    det_cat_id: int = 0,  # 0 = person in COCO
+    bbox_thr: float = 0.5,
+    nms_thr: float = 0.3,
+    default_to_full_image: bool = True,
+):
+    """Run YOLOv8 detection, returning boxes in same format as ViTDet."""
+    height, width = img.shape[:2]
+
+    # Run inference (YOLOv8 expects BGR)
+    results = detector(img, conf=bbox_thr, iou=nms_thr, classes=[det_cat_id], verbose=False)
+
+    # Extract boxes
+    boxes_tensor = results[0].boxes.xyxy
+    if len(boxes_tensor) == 0:
+        if default_to_full_image:
+            return np.array([[0, 0, width, height]])
+        return np.array([]).reshape(0, 4)
+
+    boxes = boxes_tensor.cpu().numpy()
+
+    # Sort boxes to keep consistent output order
+    sorted_indices = np.lexsort((boxes[:, 3], boxes[:, 2], boxes[:, 1], boxes[:, 0]))
     boxes = boxes[sorted_indices]
     return boxes

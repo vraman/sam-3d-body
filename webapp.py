@@ -38,6 +38,7 @@ human_detector = None
 faces: Optional[list] = None
 rtsp_url: str = ""
 shared_grabber: Optional["FrameGrabber"] = None
+detector_name: str = "YOLOv8"
 
 
 class FrameGrabber:
@@ -90,17 +91,24 @@ class FrameGrabber:
 app = FastAPI(title="SAM 3D Body Viewer")
 
 
-def init_model(checkpoint_path: str, mhr_path: str):
-    """Initialize ViTDet + SAM 3D Body"""
-    global estimator, faces, human_detector
+def init_model(checkpoint_path: str, mhr_path: str, detector: str = "yolov8"):
+    """Initialize detector + SAM 3D Body"""
+    global estimator, faces, human_detector, detector_name
 
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
 
-    # Load ViTDet (stable detector)
-    print("Loading ViTDet detector...")
+    # Load human detector
     from tools.build_detector import HumanDetector
-    human_detector = HumanDetector(name="vitdet", device=device, path="")
-    print("ViTDet loaded!")
+    if detector == "yolov8":
+        detector_name = "YOLOv8"
+        print("Loading YOLOv8 detector (fast ~50ms)...")
+        human_detector = HumanDetector(name="yolov8", device=device, model_size="s")
+        print("YOLOv8 loaded!")
+    else:
+        detector_name = "ViTDet"
+        print("Loading ViTDet detector (accurate ~3200ms)...")
+        human_detector = HumanDetector(name="vitdet", device=device, path="")
+        print("ViTDet loaded!")
 
     # Load SAM 3D Body
     print(f"Loading SAM 3D Body on {device}...")
@@ -119,7 +127,7 @@ def init_model(checkpoint_path: str, mhr_path: str):
 
 
 async def process_stream(websocket: WebSocket):
-    """Process RTSP with ViTDet + SAM 3D Body mesh"""
+    """Process RTSP with human detection + SAM 3D Body mesh"""
     fps_buffer = deque(maxlen=10)
     faces_sent = False
     last_meshes = []
@@ -138,13 +146,13 @@ async def process_stream(websocket: WebSocket):
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
             try:
-                # Run ViTDet detection
+                # Run YOLOv8 detection
                 detect_start = time.time()
                 boxes = human_detector.run_human_detection(
                     frame, bbox_thr=0.5, nms_thr=0.3
                 )
                 detect_time = time.time() - detect_start
-                print(f"ViTDet: {len(boxes)} humans, {detect_time*1000:.0f}ms")
+                print(f"Detect: {len(boxes)} humans, {detect_time*1000:.0f}ms")
 
                 meshes = []
                 mesh_time = 0
@@ -223,7 +231,7 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     print("Client connected")
     try:
-        await websocket.send_json({"type": "config", "message": "ViTDet + SAM 3D Body"})
+        await websocket.send_json({"type": "config", "message": f"{detector_name} + SAM 3D Body"})
         await process_stream(websocket)
     except WebSocketDisconnect:
         print("Client disconnected")
@@ -391,13 +399,15 @@ def main():
     parser.add_argument("--rtsp_url", required=True)
     parser.add_argument("--checkpoint_path", required=True)
     parser.add_argument("--mhr_path", required=True)
+    parser.add_argument("--detector", default="yolov8", choices=["yolov8", "vitdet"],
+                        help="Human detector: yolov8 (fast ~50ms) or vitdet (accurate ~3200ms)")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", default=8000, type=int)
     args = parser.parse_args()
 
     global rtsp_url
     rtsp_url = args.rtsp_url
-    init_model(args.checkpoint_path, args.mhr_path)
+    init_model(args.checkpoint_path, args.mhr_path, detector=args.detector)
 
     # Start frame grabber early so video stream works immediately
     global shared_grabber
@@ -405,7 +415,7 @@ def main():
     shared_grabber.start()
 
     print(f"\n{'='*50}")
-    print(f"ViTDet + SAM 3D Body")
+    print(f"{detector_name} + SAM 3D Body")
     print(f"Supports multiple people")
     print(f"http://10.0.0.226:{args.port}")
     print(f"{'='*50}\n")
