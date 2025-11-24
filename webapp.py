@@ -309,6 +309,7 @@ HTML_TEMPLATE = """
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
     <script>
         let scene, camera, renderer, controls, meshes = [], skeletons = [], faces = null, wireframe = false, showSkeleton = true;
+        let pendingMeshes = null;  // Latest mesh data waiting to render
         // Bone connections for MHR70 skeleton (from skeleton_info)
         const BONES = [
             // Body
@@ -377,7 +378,7 @@ HTML_TEMPLATE = """
                     if (d.video_frame) {
                         document.getElementById('video-feed').src = 'data:image/jpeg;base64,' + d.video_frame;
                     }
-                    if (d.meshes?.length > 0) updateMeshes(d.meshes);
+                    if (d.meshes?.length > 0) pendingMeshes = d.meshes;  // Queue for next frame
                 }
             };
         }
@@ -431,7 +432,15 @@ HTML_TEMPLATE = """
         function toggleWireframe() { wireframe = !wireframe; meshes.forEach(m => m.material.wireframe = wireframe); }
         function toggleSkeleton() { showSkeleton = !showSkeleton; skeletons.forEach(s => s.visible = showSkeleton); }
         function toggleAutoRotate() { controls.autoRotate = !controls.autoRotate; }
-        function animate() { requestAnimationFrame(animate); controls.update(); renderer.render(scene, camera); }
+        function animate() {
+            requestAnimationFrame(animate);
+            if (pendingMeshes) {
+                updateMeshes(pendingMeshes);
+                pendingMeshes = null;
+            }
+            controls.update();
+            renderer.render(scene, camera);
+        }
         init();
     </script>
 </body>
