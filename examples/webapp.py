@@ -469,10 +469,20 @@ def main():
     shared_grabber = FrameGrabber(rtsp_url)
     shared_grabber.start()
 
+    # Get local IP for display
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        local_ip = s.getsockname()[0]
+        s.close()
+    except Exception:
+        local_ip = "localhost"
+
     print(f"\n{'='*50}")
     print(f"{detector_name} + SAM 3D Body")
     print(f"Supports multiple people")
-    print(f"http://10.0.0.226:{args.port}")
+    print(f"http://{local_ip}:{args.port}")
     print(f"{'='*50}\n")
 
     uvicorn.run(app, host=args.host, port=args.port)

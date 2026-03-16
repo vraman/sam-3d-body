@@ -118,5 +118,7 @@ debug/
 # Project-specific: Testing
 **/.dist_test
 sandbox*
-*.sh
 webapp.log
+
+# Project-specific: Output folders
+rtsp_output/

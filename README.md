@@ -114,6 +114,30 @@ python demo.py \
 
 For a complete demo with visualization, see [notebook/demo_human.ipynb](notebook/demo_human.ipynb).
 
+## RTSP Streaming Examples
+
+Real-time 3D mesh recovery from RTSP camera streams with web-based visualization.
+
+```bash
+pip install -e ".[rtsp]"
+cd examples
+python webapp.py rtsp://camera-ip:554/stream \
+  --checkpoint_path ../checkpoints/sam-3d-body-vith/model.ckpt \
+  --mhr_path ../checkpoints/sam-3d-body-vith/assets/mhr_model.pt
+
+# Open http://localhost:8000
+```
+
+See [examples/README.md](examples/README.md) for full documentation.
+
+**Jetson Setup:** See [docs/INSTALL_JETSON.md](docs/INSTALL_JETSON.md) for NVIDIA Jetson installation.
+
+### Fork Optimizations
+
+This fork includes optimizations for real-time inference:
+
+- **SDPA Attention**: Uses PyTorch's `scaled_dot_product_attention` for ~15-25% backbone speedup
+- **YOLOv8 Detector**: Optional faster detector (`--detector_name yolov8`) - ~50ms vs ~3s for ViTDet
 
 ## Model Description
 

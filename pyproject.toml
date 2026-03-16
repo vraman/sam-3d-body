@@ -52,6 +52,16 @@ dependencies = [
 moge = [
     "moge @ git+https://github.com/microsoft/MoGe.git",
 ]
+rtsp = [
+    "fastapi>=0.104.0",
+    "uvicorn>=0.24.0",
+    "websockets>=12.0",
+    "trimesh>=4.0.0",
+    "ultralytics>=8.0.0",
+]
+all = [
+    "sam-3d-body[moge,rtsp]",
+]
 
 [build-system]
 requires = ["setuptools>=45", "wheel", "setuptools-scm[toml]>=6.2"]
