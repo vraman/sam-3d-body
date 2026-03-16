@@ -309,6 +309,8 @@ HTML_TEMPLATE = """
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
     <script>
         let scene, camera, renderer, controls, meshes = [], skeletons = [], faces = null, wireframe = false, showSkeleton = true;
+        let lastMeshTime = 0;
+        const MESH_TIMEOUT_MS = 10000;  // Clear meshes after 10 seconds of no detections
         let pendingMeshes = null;  // Latest mesh data waiting to render
         // Bone connections for MHR70 skeleton (from skeleton_info)
         const BONES = [
@@ -378,7 +380,11 @@ HTML_TEMPLATE = """
                     if (d.video_frame) {
                         document.getElementById('video-feed').src = 'data:image/jpeg;base64,' + d.video_frame;
                     }
-                    if (d.meshes?.length > 0) pendingMeshes = d.meshes;  // Queue for next frame
+                    // Only update meshes when there are actual new detections
+                    if (d.num_humans > 0 && d.meshes?.length > 0) {
+                        pendingMeshes = d.meshes;
+                        lastMeshTime = Date.now();
+                    }
                 }
             };
         }
@@ -437,6 +443,14 @@ HTML_TEMPLATE = """
             if (pendingMeshes) {
                 updateMeshes(pendingMeshes);
                 pendingMeshes = null;
+            }
+            // Clear meshes after timeout
+            if (lastMeshTime > 0 && meshes.length > 0 && Date.now() - lastMeshTime > MESH_TIMEOUT_MS) {
+                meshes.forEach(m => { scene.remove(m); m.geometry.dispose(); m.material.dispose(); });
+                meshes = [];
+                skeletons.forEach(s => { scene.remove(s); s.geometry.dispose(); s.material.dispose(); });
+                skeletons = [];
+                lastMeshTime = 0;
             }
             controls.update();
             renderer.render(scene, camera);
